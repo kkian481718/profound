@@ -42,3 +42,6 @@ bun.lockb
 skills-lock.json
 ga4-scripts/
 
+
+# Supabase CLI temp
+supabase/.temp/
