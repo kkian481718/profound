@@ -82,12 +82,12 @@ supabase secrets set GOOGLE_SHEET_NAME='訂單備份'
 
 # Webhook 認證密鑰（自行產生一組隨機字串，供 Database Webhook 帶在 header）
 supabase secrets set WEBHOOK_SECRET='請產生一組長隨機字串'
-
-# Service role key（Edge Function 用來按訂單 id 重查資料庫，防止偽造 payload）
-supabase secrets set SUPABASE_SERVICE_ROLE_KEY='你的 service role key'
 ```
 
-> `SUPABASE_URL` 為 Supabase 內建環境變數，無需另外設定。
+> `SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_ROLE_KEY` 是 Edge Functions
+> 的內建環境變數，無需另外設定。若專案已啟用新的 API keys
+> （`sb_publishable_` / `sb_secret_`），function 會自動改用
+> `SUPABASE_SECRET_KEYS['default']` 並以 `apikey` header 呼叫 REST API。
 
 ### 部署 Edge Function
 

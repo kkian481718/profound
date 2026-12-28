@@ -12,7 +12,33 @@ const SPREADSHEET_ID = Deno.env.get("GOOGLE_SPREADSHEET_ID");
 const SHEET_NAME = Deno.env.get("GOOGLE_SHEET_NAME") || "訂單備份";
 const WEBHOOK_SECRET = Deno.env.get("WEBHOOK_SECRET");
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
-const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+
+// 支援新的 sb_secret_ API key：優先用 SUPABASE_SECRET_KEYS['default']
+// （只能放 apikey header），否則退回舊的 SUPABASE_SERVICE_ROLE_KEY JWT
+function getServiceRoleKey(): { key: string; isSecretKey: boolean } {
+  const secretKeysJson = Deno.env.get("SUPABASE_SECRET_KEYS");
+
+  if (secretKeysJson) {
+    try {
+      const keys = JSON.parse(secretKeysJson);
+      const key = keys?.default;
+
+      if (typeof key === "string" && key) {
+        return { key, isSecretKey: true };
+      }
+    } catch {
+      // fall through to legacy key
+    }
+  }
+
+  const legacyKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+
+  if (!legacyKey) {
+    throw new Error("No service role key available");
+  }
+
+  return { key: legacyKey, isSecretKey: false };
+}
 
 interface OrderPayload {
   type: "INSERT";
@@ -181,18 +207,22 @@ async function safeCompare(a: string, b: string): Promise<boolean> {
 
 // 用 service role 從資料庫重查訂單，避免信任 webhook payload 內容
 async function fetchOrderById(orderId: string): Promise<OrderPayload["record"] | null> {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
-    throw new Error("SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not set");
+  if (!SUPABASE_URL) {
+    throw new Error("SUPABASE_URL not set");
+  }
+
+  const { key, isSecretKey } = getServiceRoleKey();
+  const headers: Record<string, string> = { apikey: key };
+
+  // 新的 sb_secret_ key 不是 JWT，只能放 apikey header；
+  // 舊的 service_role JWT 才能同時放 Authorization Bearer
+  if (!isSecretKey) {
+    headers.Authorization = `Bearer ${key}`;
   }
 
   const response = await fetch(
     `${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}&select=*`,
-    {
-      headers: {
-        apikey: SUPABASE_SERVICE_ROLE_KEY,
-        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-      },
-    },
+    { headers },
   );
 
   if (!response.ok) {
