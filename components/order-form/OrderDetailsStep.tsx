@@ -311,7 +311,7 @@ export function OrderDetailsStep({
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1">
               <span className="text-sm font-medium text-default-700">圖片（選填）</span>
-              <p className="text-xs text-default-500">若有先訂購可上傳截圖，檔案大小限制 5MB</p>
+              <p className="text-xs text-default-500">可上傳餐點截圖（5MB）</p>
             </div>
             <input
               ref={fileInputRef}
