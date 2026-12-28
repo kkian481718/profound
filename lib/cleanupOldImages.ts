@@ -1,22 +1,4 @@
-import { createClient } from "@supabase/supabase-js";
-
-// 使用 service role key 來繞過 RLS 進行清理操作
-// 這個函數應該只在伺服器端的 cron job 中使用
-function createAdminClient() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    throw new Error("Missing Supabase environment variables for admin client");
-  }
-
-  return createClient(supabaseUrl, serviceRoleKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
-}
+import { createAdminClient } from "@/lib/supabase/admin";
 
 export interface CleanupResult {
   success: boolean;

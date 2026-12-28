@@ -95,9 +95,19 @@ export function validateOrderDetails(
   return { isValid: !hasError, errors: nextErrors };
 }
 
+const ALLOWED_IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/heic",
+  "image/heif",
+  "image/avif",
+]);
+
 export function validateImageFile(file: File): string {
-  if (!file.type.startsWith("image/")) {
-    return "請上傳圖片檔案";
+  if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+    return "請上傳 JPG、PNG、WebP、GIF、HEIC 或 AVIF 圖片";
   }
 
   if (file.size > 5 * 1024 * 1024) {

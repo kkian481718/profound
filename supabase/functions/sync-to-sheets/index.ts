@@ -10,6 +10,9 @@ declare const Deno: {
 const GOOGLE_SHEETS_CREDENTIALS = Deno.env.get("GOOGLE_SHEETS_CREDENTIALS");
 const SPREADSHEET_ID = Deno.env.get("GOOGLE_SPREADSHEET_ID");
 const SHEET_NAME = Deno.env.get("GOOGLE_SHEET_NAME") || "訂單備份";
+const WEBHOOK_SECRET = Deno.env.get("WEBHOOK_SECRET");
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
 interface OrderPayload {
   type: "INSERT";
@@ -144,6 +147,63 @@ function getStatusText(status: string): string {
   }
 }
 
+// 防止試算表公式注入：以 = + - @、tab、CR 開頭的字串加上前綴 '
+function sanitizeSheetValue(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+
+  if (/^[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+
+  return value;
+}
+
+// 固定時間字串比對（先 SHA-256 再逐 byte 比較），用於驗證 webhook secret
+async function safeCompare(a: string, b: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const [aHash, bHash] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+  const aBytes = new Uint8Array(aHash);
+  const bBytes = new Uint8Array(bHash);
+
+  if (aBytes.length !== bBytes.length) return false;
+
+  let diff = 0;
+
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+
+  return diff === 0;
+}
+
+// 用 service role 從資料庫重查訂單，避免信任 webhook payload 內容
+async function fetchOrderById(orderId: string): Promise<OrderPayload["record"] | null> {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+    throw new Error("SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not set");
+  }
+
+  const response = await fetch(
+    `${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}&select=*`,
+    {
+      headers: {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+      },
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(`Failed to fetch order: ${response.status}`);
+  }
+
+  const rows = await response.json();
+
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
 // 新增一行到 Google Sheets
 async function appendToSheet(order: OrderPayload["record"]): Promise<void> {
   if (!SPREADSHEET_ID) {
@@ -154,20 +214,21 @@ async function appendToSheet(order: OrderPayload["record"]): Promise<void> {
   const storeName = order.store_name || "未知店家";
 
   // 準備要寫入的資料 (按照 implementation_plan.md 定義的欄位順序)
+  // 字串欄位先消毒，防止試算表公式注入
   const row = [
     formatDateTime(order.order_time), // 訂單時間
-    storeName, // 店家
-    order.pickup_name, // 取貨人
-    order.pickup_phone, // 電話
-    order.pickup_location, // 地點
-    order.menu_items || "", // 訂單內容
-    order.menu_image_url || "", // 圖片
+    sanitizeSheetValue(storeName), // 店家
+    sanitizeSheetValue(order.pickup_name), // 取貨人
+    sanitizeSheetValue(order.pickup_phone), // 電話
+    sanitizeSheetValue(order.pickup_location), // 地點
+    sanitizeSheetValue(order.menu_items || ""), // 訂單內容
+    sanitizeSheetValue(order.menu_image_url || ""), // 圖片
     order.cost, // 餐點成本
     order.dev_fee, // 開發費
     order.shipping_fee, // 運費
     order.total_amount, // 總金額
     getStatusText(order.order_status), // 狀態
-    order.admin_note || "", // 備註
+    sanitizeSheetValue(order.admin_note || ""), // 備註
   ];
 
   const response = await fetch(
@@ -203,6 +264,16 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // 驗證 webhook secret（防止匿名呼叫灌假資料進試算表）
+    const secret = req.headers.get("x-webhook-secret");
+
+    if (!WEBHOOK_SECRET || !secret || !(await safeCompare(secret, WEBHOOK_SECRET))) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     // 解析 Webhook payload
     const payload: OrderPayload = await req.json();
 
@@ -214,10 +285,29 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // 同步到 Google Sheets
-    await appendToSheet(payload.record);
+    // 不信任 payload 內容：用 service role 按 id 重查資料庫中的訂單
+    const orderId = payload.record?.id;
 
-    return new Response(JSON.stringify({ success: true, orderId: payload.record.id }), {
+    if (!orderId) {
+      return new Response(JSON.stringify({ error: "Missing order id" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const order = await fetchOrderById(orderId);
+
+    if (!order) {
+      return new Response(JSON.stringify({ message: "Order not found, skipped" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    // 同步到 Google Sheets
+    await appendToSheet(order);
+
+    return new Response(JSON.stringify({ success: true, orderId }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });

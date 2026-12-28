@@ -6,8 +6,6 @@ import { Button } from "@heroui/button";
 import { Input } from "@heroui/input";
 import { Alert } from "@heroui/alert";
 
-import { createClient } from "@/lib/supabase/client";
-
 type OrderData = {
   id: string;
   store_id: string;
@@ -33,7 +31,6 @@ export function OrderLookup() {
   const [orders, setOrders] = useState<OrderWithStore[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const supabase = createClient();
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -55,66 +52,29 @@ export function OrderLookup() {
     setIsLoading(true);
 
     try {
-      // 計算 24 小時前的時間
-      const twentyFourHoursAgo = new Date();
+      const response = await fetch("/api/orders/lookup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phoneNumber: phoneNumber.trim() }),
+      });
 
-      twentyFourHoursAgo.setHours(twentyFourHoursAgo.getHours() - 24);
+      const result = await response.json().catch(() => null);
 
-      const { data, error: queryError } = await supabase
-        .from("orders")
-        .select(
-          `
-          id,
-          store_id,
-          pickup_location,
-          pickup_name,
-          menu_items,
-          menu_image_url,
-          cost,
-          dev_fee,
-          shipping_fee,
-          total_amount,
-          quantity,
-          order_status,
-          created_at
-        `,
-        )
-        .eq("pickup_phone", phoneNumber.trim())
-        .gte("created_at", twentyFourHoursAgo.toISOString())
-        .order("created_at", { ascending: false });
-
-      if (queryError) {
-        throw queryError;
-      }
-
-      if (!data || data.length === 0) {
-        setError("找不到訂單，請確認手機號碼是否正確，或訂單可能已超過24小時");
+      if (!response.ok) {
+        setError(result?.error || "查詢訂單時發生錯誤，請稍後再試");
 
         return;
       }
 
-      // 查詢所有相關店家名稱
-      const storeIds = Array.from(new Set(data.map((order) => order.store_id)));
-      const { data: storesData } = await supabase
-        .from("stores")
-        .select("id, name")
-        .in("id", storeIds);
+      const data: OrderData[] | undefined = result?.orders;
 
-      const storeNameMap: Record<string, string> = {};
+      if (!data || data.length === 0) {
+        setError(result?.error || "找不到訂單，請確認手機號碼是否正確，或訂單可能已超過24小時");
 
-      if (storesData) {
-        storesData.forEach((store) => {
-          storeNameMap[store.id] = store.name;
-        });
+        return;
       }
 
-      // 組合訂單與店家名稱
-      const ordersWithStores: OrderWithStore[] = data.map((order) => ({
-        ...order,
-        storeName: storeNameMap[order.store_id] || "未知店家",
-      }));
-
-      setOrders(ordersWithStores);
+      setOrders(data as OrderWithStore[]);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error("查詢訂單失敗:", err);

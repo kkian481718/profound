@@ -79,7 +79,15 @@ supabase secrets set GOOGLE_SPREADSHEET_ID='你的試算表ID'
 
 # 設定工作表名稱（可選，預設為「訂單備份」）
 supabase secrets set GOOGLE_SHEET_NAME='訂單備份'
+
+# Webhook 認證密鑰（自行產生一組隨機字串，供 Database Webhook 帶在 header）
+supabase secrets set WEBHOOK_SECRET='請產生一組長隨機字串'
+
+# Service role key（Edge Function 用來按訂單 id 重查資料庫，防止偽造 payload）
+supabase secrets set SUPABASE_SERVICE_ROLE_KEY='你的 service role key'
 ```
+
+> `SUPABASE_URL` 為 Supabase 內建環境變數，無需另外設定。
 
 ### 部署 Edge Function
 
@@ -101,7 +109,14 @@ supabase functions deploy sync-to-sheets
    - **Events**: ✅ Insert
    - **Type**: Supabase Edge Functions
    - **Edge Function**: `sync-to-sheets`
+   - **HTTP Headers**（若 Dashboard 有此選項）: `x-webhook-secret: <與 WEBHOOK_SECRET 相同的值>`
 6. 儲存
+
+> Edge Function 會驗證 `x-webhook-secret` header（constant-time 比對），
+> 並用 service role 按訂單 id 重查資料庫後才寫入試算表，
+> 因此即使 payload 被偽造也無法寫入不存在的訂單。
+> 若你的 Dashboard 版本不支援自訂 header，請確認 webhook 類型
+> 或改用 HTTP Request 類型並手動帶上該 header。
 
 ---
 

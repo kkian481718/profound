@@ -163,30 +163,27 @@ CREATE POLICY "Allow public read open stores" ON stores
   TO public
   USING (is_open = true);
 
--- 允許已驗證用戶查看所有店家
-CREATE POLICY "Allow authenticated users to read all stores" ON stores
+-- 管理員政策：要求 JWT app_metadata.role = 'admin'
+CREATE POLICY "Allow admins to read all stores" ON stores
   FOR SELECT
   TO authenticated
-  USING (true);
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 
--- 允許已驗證用戶新增店家
-CREATE POLICY "Allow authenticated users to insert stores" ON stores
+CREATE POLICY "Allow admins to insert stores" ON stores
   FOR INSERT
   TO authenticated
-  WITH CHECK (true);
+  WITH CHECK ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 
--- 允許已驗證用戶更新店家
-CREATE POLICY "Allow authenticated users to update stores" ON stores
+CREATE POLICY "Allow admins to update stores" ON stores
   FOR UPDATE
   TO authenticated
-  USING (true)
-  WITH CHECK (true);
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin')
+  WITH CHECK ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 
--- 允許已驗證用戶刪除店家
-CREATE POLICY "Allow authenticated users to delete stores" ON stores
+CREATE POLICY "Allow admins to delete stores" ON stores
   FOR DELETE
   TO authenticated
-  USING (true);
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 
 -- 允許所有人(包括匿名用戶)關閉過期的店家
 CREATE POLICY "Allow public to close expired stores" ON stores
@@ -205,38 +202,21 @@ CREATE POLICY "Allow public to close expired stores" ON stores
   );
 
 -- orders 資料表政策
--- 允許所有人（包括匿名用戶）新增外送訂單
-CREATE POLICY "Allow public to insert delivery orders" ON orders
-  FOR INSERT
-  TO public
-  WITH CHECK (
-    -- 確保有店家ID
-    store_id IS NOT NULL AND
-    -- 確保有必要的外送資訊
-    pickup_location IS NOT NULL AND
-    pickup_name IS NOT NULL AND
-    pickup_phone IS NOT NULL
-  );
+-- 注意：anon/public 對 orders 沒有任何直接存取政策。
+-- 訂單建立走 POST /api/orders（service role），
+-- 訂單查詢走 POST /api/orders/lookup（service role + rate limit + 24h），
+-- 訂單計數顯示走 RPC get_daily_order_counts（僅回傳數字）。
 
--- 允許所有人（包括匿名用戶）透過手機號碼查詢訂單
-CREATE POLICY "Allow public to read orders by phone" ON orders
-  FOR SELECT
-  TO public
-  USING (
-    pickup_phone IS NOT NULL
-  );
-
--- 允許已驗證用戶查看所有訂單(管理員)
-CREATE POLICY "Allow authenticated users to read all orders" ON orders
+-- 管理員政策：要求 JWT app_metadata.role = 'admin'
+CREATE POLICY "Allow admins to read all orders" ON orders
   FOR SELECT
   TO authenticated
-  USING (true);
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 
--- 允許已驗證用戶更新訂單(管理員)
-CREATE POLICY "Allow authenticated users to update orders" ON orders
+CREATE POLICY "Allow admins to update orders" ON orders
   FOR UPDATE
   TO authenticated
-  USING (true)
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin')
   WITH CHECK (
     -- 更新後仍必須有店家ID
     store_id IS NOT NULL AND
@@ -246,25 +226,28 @@ CREATE POLICY "Allow authenticated users to update orders" ON orders
     pickup_phone IS NOT NULL
   );
 
+CREATE POLICY "Allow admins to delete orders" ON orders
+  FOR DELETE
+  TO authenticated
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
+
 -- global_settings 資料表政策
--- 允許已驗證用戶查看全域設定
-CREATE POLICY "Allow authenticated users to read global settings" ON global_settings
+-- 全部要求管理員角色
+CREATE POLICY "Allow admins to read global settings" ON global_settings
   FOR SELECT
   TO authenticated
-  USING (true);
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 
--- 允許已驗證用戶更新全域設定
-CREATE POLICY "Allow authenticated users to update global settings" ON global_settings
+CREATE POLICY "Allow admins to update global settings" ON global_settings
   FOR UPDATE
   TO authenticated
-  USING (true)
-  WITH CHECK (true);
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin')
+  WITH CHECK ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 
--- 允許已驗證用戶新增全域設定
-CREATE POLICY "Allow authenticated users to insert global settings" ON global_settings
+CREATE POLICY "Allow admins to insert global settings" ON global_settings
   FOR INSERT
   TO authenticated
-  WITH CHECK (true);
+  WITH CHECK ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 ```
 
 ---

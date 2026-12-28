@@ -1,83 +1,132 @@
 -- ============================================
--- 更新 RLS Policies - 移除共乘服務後版本
+-- RLS Policies（現行版本，2026-12-28 安全強化後）
 -- ============================================
--- 此腳本會更新 RLS policies 以配合移除共乘服務後的資料庫結構
--- 確保所有訂單必須關聯到店家
--- ============================================
-
--- ============================================
--- 步驟 1: 刪除可能過時的 policies
--- ============================================
-
--- 刪除 orders 資料表可能存在的舊 policies
-DROP POLICY IF EXISTS "Allow anonymous users to insert orders" ON orders;
-DROP POLICY IF EXISTS "Allow anonymous users to read own orders by code" ON orders;
-DROP POLICY IF EXISTS "Allow public to insert orders" ON orders;
-DROP POLICY IF EXISTS "Allow public to read orders by code" ON orders;
-DROP POLICY IF EXISTS "Allow authenticated users to read all orders" ON orders;
-DROP POLICY IF EXISTS "Allow authenticated users to insert orders" ON orders;
-DROP POLICY IF EXISTS "Allow authenticated users to update orders" ON orders;
-DROP POLICY IF EXISTS "Allow authenticated users to delete orders" ON orders;
-
--- ============================================
--- 步驟 2: 建立更新後的 orders policies
+-- 重要說明：
+-- 1. 訂單建立與查詢已改由 Next.js API route（service role）處理，
+--    anon 角色對 orders 表沒有任何直接存取權限
+-- 2. 所有管理員操作要求 JWT app_metadata.role = 'admin'
+-- 3. 請在 Dashboard 關閉 Supabase Auth 的公開註冊，
+--    並確認管理員帳號的 app_metadata 已設定 role='admin'
 -- ============================================
 
--- 1. 允許所有人新增外送訂單（必須有店家ID和完整資訊）
-CREATE POLICY "Allow public to insert delivery orders" ON orders
-  FOR INSERT
-  TO public
-  WITH CHECK (
-    -- 確保有店家ID
-    store_id IS NOT NULL AND
-    -- 確保有必要的外送資訊
-    pickup_location IS NOT NULL AND
-    pickup_name IS NOT NULL AND
-    pickup_phone IS NOT NULL
-  );
+-- ============================================
+-- orders 資料表政策
+-- ============================================
 
--- 2. 允許所有人透過手機號碼查詢外送訂單
-CREATE POLICY "Allow public to read delivery orders by phone" ON orders
-  FOR SELECT
-  TO public
-  USING (
-    -- 只需要手機號碼
-    pickup_phone IS NOT NULL
-  );
-
--- 3. 允許已驗證用戶查看所有訂單(管理員)
-CREATE POLICY "Allow authenticated users to read all orders" ON orders
+-- 1. 管理員可讀取所有訂單
+CREATE POLICY "Allow admins to read all orders" ON orders
   FOR SELECT
   TO authenticated
-  USING (true);
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 
--- 4. 允許已驗證用戶更新訂單(管理員)
-CREATE POLICY "Allow authenticated users to update orders" ON orders
+-- 2. 管理員可更新訂單
+CREATE POLICY "Allow admins to update orders" ON orders
   FOR UPDATE
   TO authenticated
-  USING (true)
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin')
   WITH CHECK (
-    -- 更新後仍必須有店家ID
     store_id IS NOT NULL AND
-    -- 更新後仍必須有必要的外送資訊
     pickup_location IS NOT NULL AND
     pickup_name IS NOT NULL AND
     pickup_phone IS NOT NULL
   );
 
--- 5. 允許已驗證用戶刪除訂單(管理員) - 可選
-CREATE POLICY "Allow authenticated users to delete orders" ON orders
+-- 3. 管理員可刪除訂單
+CREATE POLICY "Allow admins to delete orders" ON orders
   FOR DELETE
   TO authenticated
-  USING (true);
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
+
+-- 注意：anon/public 對 orders 沒有任何 policy。
+-- 訂單建立走 POST /api/orders（service role），
+-- 訂單查詢走 POST /api/orders/lookup（service role + rate limit）。
+
+-- ============================================
+-- stores 資料表政策
+-- ============================================
+
+-- 1. 允許所有人（包括匿名用戶）查看開放接單的店家
+CREATE POLICY "Allow public read open stores" ON stores
+  FOR SELECT
+  TO public
+  USING (is_open = true);
+
+-- 2. 管理員可查看所有店家
+CREATE POLICY "Allow admins to read all stores" ON stores
+  FOR SELECT
+  TO authenticated
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
+
+-- 3. 管理員可新增店家
+CREATE POLICY "Allow admins to insert stores" ON stores
+  FOR INSERT
+  TO authenticated
+  WITH CHECK ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
+
+-- 4. 管理員可更新店家
+CREATE POLICY "Allow admins to update stores" ON stores
+  FOR UPDATE
+  TO authenticated
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin')
+  WITH CHECK ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
+
+-- 5. 管理員可刪除店家
+CREATE POLICY "Allow admins to delete stores" ON stores
+  FOR DELETE
+  TO authenticated
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
+
+-- 6. 允許匿名用戶關閉過期的店家（前端自動關店機制）
+CREATE POLICY "Allow public to close expired stores" ON stores
+  FOR UPDATE
+  TO public
+  USING (
+    is_open = true AND
+    order_deadline IS NOT NULL AND
+    order_deadline < NOW()
+  )
+  WITH CHECK (
+    is_open = false AND
+    order_deadline IS NOT NULL
+  );
+
+-- ============================================
+-- global_settings 資料表政策
+-- ============================================
+
+-- 全部要求管理員角色
+CREATE POLICY "Allow admins to read global settings" ON global_settings
+  FOR SELECT
+  TO authenticated
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
+
+CREATE POLICY "Allow admins to update global settings" ON global_settings
+  FOR UPDATE
+  TO authenticated
+  USING ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin')
+  WITH CHECK ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
+
+CREATE POLICY "Allow admins to insert global settings" ON global_settings
+  FOR INSERT
+  TO authenticated
+  WITH CHECK ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
+
+-- ============================================
+-- RPC：匿名用戶的今日訂單計數（僅數字，無 PII）
+-- ============================================
+-- 前端用 supabase.rpc('get_daily_order_counts') 取得
+-- 全站/店家今日訂單數與上限，用於顯示額度進度。
+-- SECURITY DEFINER 僅回傳計數，不暴露任何訂單內容。
+
+-- CREATE OR REPLACE FUNCTION public.get_daily_order_counts(p_store_id uuid DEFAULT NULL)
+-- RETURNS json ...（完整定義見 supabase/migrations/20261228_security_hardening.sql）
 
 -- ============================================
 -- 完成!
 -- ============================================
--- 執行完成後，您的 orders RLS policies 將確保：
--- 1. 所有新訂單都必須有完整的外送資訊（不再需要訂單密碼）
--- 2. 匿名用戶只能透過手機號碼查詢訂單
--- 3. 管理員可以管理所有訂單
--- 
--- stores 的 policies 不需要修改，因為沒有相關變更
+-- 此版本確保：
+-- 1. 匿名用戶無法讀取任何訂單資料（修復全表外洩）
+-- 2. 訂單只能透過 /api/orders 建立（價格/狀態/限額由伺服器決定）
+-- 3. 非管理員帳號無法讀寫 orders / stores / global_settings
+-- 4. 訂單查詢透過 /api/orders/lookup（手機號 + rate limit + 24h）
 -- ============================================

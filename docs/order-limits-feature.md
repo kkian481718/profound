@@ -91,5 +91,6 @@
 
 1. 確保 Supabase 中的 `global_settings` 表有正確設定 `max_daily_orders`
 2. 店家的 `max_daily_orders` 欄位為 nullable，null 代表無限制
-3. 所有時間計算都使用本地時區的當日 00:00:00 到 23:59:59
-4. 包含完整的錯誤處理，確保在資料庫查詢失敗時不會影響基本功能
+3. 訂單計數與上限的**最終強制執行在伺服器端**（`POST /api/orders`，使用 service role），前端的 `checkOrderLimits` / `useOrderLimits` 僅為使用者體驗用的預檢與進度顯示，資料來源為 RPC `get_daily_order_counts`（僅回傳計數數字，不含訂單內容）
+4. 前端預檢失敗時允許繼續送出，因為伺服器端會再次驗證；真正的擋下動作以 API 回傳的 429/錯誤為準
+5. 包含完整的錯誤處理，確保在資料庫查詢失敗時不會影響基本功能

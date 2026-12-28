@@ -27,18 +27,19 @@ export async function middleware(request: NextRequest) {
     },
   );
 
-  // 檢查用戶是否已登入
+  // 檢查用戶是否已登入且具備管理員角色
   const {
     data: { user },
   } = await supabase.auth.getUser();
+  const isAdmin = user?.app_metadata?.role === "admin";
 
-  // 如果未登入且訪問管理頁面，重定向到登入頁面
-  if (!user && request.nextUrl.pathname.startsWith("/admin")) {
+  // 如果未登入或非管理員訪問管理頁面，重定向到登入頁面
+  if (!isAdmin && request.nextUrl.pathname.startsWith("/admin")) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
 
-  // 如果已登入且訪問登入頁面，重定向到管理頁面
-  if (user && request.nextUrl.pathname === "/login") {
+  // 如果已登入的管理員訪問登入頁面，重定向到管理頁面
+  if (isAdmin && request.nextUrl.pathname === "/login") {
     return NextResponse.redirect(new URL("/admin/stores", request.url));
   }
 

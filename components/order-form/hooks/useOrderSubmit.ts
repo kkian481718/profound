@@ -1,13 +1,8 @@
 import type { OrderItem } from "@/types";
+import type { StoreShippingConfig } from "../utils/pricing";
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-
-import {
-  calculateOrderPricing,
-  calculatePerItemItemsPricing,
-  StoreShippingConfig,
-} from "../utils/pricing";
 
 import { createClient } from "@/lib/supabase/client";
 import { trackOrderEvent } from "@/lib/gtag";
@@ -29,6 +24,17 @@ type SubmitOrderParams = {
   storeShippingConfig?: StoreShippingConfig;
 };
 
+// 副檔名一律由 MIME type 決定，不信任使用者提供的檔名
+const MIME_TO_EXT: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/heic": "heic",
+  "image/heif": "heif",
+  "image/avif": "avif",
+};
+
 export function useOrderSubmit() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [wasSubmitted, setWasSubmitted] = useState(false);
@@ -38,8 +44,16 @@ export function useOrderSubmit() {
 
   const uploadImageToStorage = async (image: File): Promise<string | null> => {
     try {
-      const fileExt = image.name.split(".").pop();
-      const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.${fileExt}`;
+      const fileExt = MIME_TO_EXT[image.type];
+
+      if (!fileExt) {
+        // eslint-disable-next-line no-console
+        console.warn("不支援的圖片格式:", image.type);
+
+        return null;
+      }
+
+      const fileName = `${Date.now()}-${crypto.randomUUID()}.${fileExt}`;
       const filePath = `order-images/${fileName}`;
 
       const { error: uploadError } = await supabase.storage.from("orders").upload(filePath, image, {
@@ -76,8 +90,14 @@ export function useOrderSubmit() {
     // 追蹤訂單開始事件
     trackOrderEvent("order_started");
 
+    const pickupLocation = params.showOffCampusAddress
+      ? params.selectedPickupLocation === "校內教學區"
+        ? `[校內教學區] ${params.offCampusAddress}`
+        : `[校外] ${params.offCampusAddress}`
+      : params.selectedPickupLocation;
+
     try {
-      // 1. 驗證店家是否仍可接單（包含自動關閉過期店家）
+      // 前端預檢（伺服器端仍會再次驗證，這裡只為了提早給使用者回饋）
       const storeValidation = await validateAndCloseExpiredStore(params.selectedStore);
 
       if (!storeValidation.isValid) {
@@ -86,7 +106,6 @@ export function useOrderSubmit() {
         return false;
       }
 
-      // 2. 檢查訂單限制（全站限制 + 店家限制）
       const limitCheck = await checkOrderLimits(params.selectedStore);
 
       if (!limitCheck.canOrder) {
@@ -102,83 +121,53 @@ export function useOrderSubmit() {
         menuImageUrl = await uploadImageToStorage(params.uploadedImage);
       }
 
-      // 使用統一的價格計算函數（包含店家額外運費設定）
-      const costNum = parseFloat(params.cost);
+      // 訂單建立一律走 server-side API：價格、狀態、限額都由伺服器決定
       const isPerItemMode = params.storeShippingConfig?.shippingMethod === "per_item";
-      const pricing = isPerItemMode
-        ? calculatePerItemItemsPricing(
-            params.items.map((item) => ({
-              unitPrice: item.unit_price,
-              quantity: item.quantity,
-            })),
-            params.storeShippingConfig,
-          )
-        : calculateOrderPricing(costNum, params.storeShippingConfig);
+      const response = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          store_id: params.selectedStore,
+          menu_items: params.menuItems,
+          cost: params.cost,
+          items: isPerItemMode ? params.items : undefined,
+          pickup_location: pickupLocation,
+          pickup_name: params.pickupName,
+          pickup_phone: params.phoneNumber,
+          menu_image_url: menuImageUrl,
+        }),
+      });
 
-      const orderData = {
-        store_id: params.selectedStore,
-        store_name: params.storeName,
-        pickup_location: params.showOffCampusAddress
-          ? params.selectedPickupLocation === "校內教學區"
-            ? `[校內教學區] ${params.offCampusAddress}`
-            : `[校外] ${params.offCampusAddress}`
-          : params.selectedPickupLocation,
-        pickup_name: params.pickupName,
-        pickup_phone: params.phoneNumber,
-        menu_items: params.menuItems,
-        menu_image_url: menuImageUrl,
-        cost: pricing.cost,
-        dev_fee: pricing.devFee,
-        shipping_fee: pricing.shippingFee,
-        total_amount: pricing.totalAmount,
-        quantity: isPerItemMode ? (pricing.quantity ?? null) : null,
-        items: isPerItemMode && params.items.length > 0 ? params.items : null,
-        order_status: "pending",
-      };
+      const result = await response.json().catch(() => null);
 
-      // 儲存訂單到資料庫
-      const { error: orderError } = await supabase
-        .from("orders")
-        .insert([orderData])
-        .select()
-        .single();
+      if (!response.ok || !result?.success) {
+        setSubmitError(result?.error || "提交訂單時發生錯誤，請稍後再試。");
 
-      if (orderError) throw orderError;
+        return false;
+      }
+
+      const totalAmount = Number(result.totalAmount) || 0;
 
       // 成功提交
       setWasSubmitted(true);
 
-      // 追蹤訂單完成事件
+      // 追蹤訂單完成事件（只送粗分類的取貨地點，避免 PII 洩漏）
       trackOrderEvent("order_completed", {
         store_name: params.storeName,
-        order_total: pricing.totalAmount,
-        pickup_location: params.showOffCampusAddress
-          ? params.selectedPickupLocation === "校內教學區"
-            ? `[校內教學區] ${params.offCampusAddress}`
-            : `[校外] ${params.offCampusAddress}`
-          : params.selectedPickupLocation,
+        order_total: totalAmount,
+        pickup_location: params.selectedPickupLocation,
       });
 
       // 導航到訂單確認頁面
       router.push(
-        `/orders/confirmation?phoneNumber=${encodeURIComponent(params.phoneNumber)}&totalAmount=${pricing.totalAmount.toFixed(0)}`,
+        `/orders/confirmation?phoneNumber=${encodeURIComponent(params.phoneNumber)}&totalAmount=${totalAmount.toFixed(0)}`,
       );
 
       return true;
     } catch (error) {
       // eslint-disable-next-line no-console
       console.error("提交訂單失敗:", error);
-
-      // 根據錯誤類型提供更具體的錯誤訊息
-      if (error instanceof Error) {
-        if (error.message.includes("店家") || error.message.includes("限制")) {
-          setSubmitError(error.message);
-        } else {
-          setSubmitError("提交訂單時發生錯誤，請稍後再試。");
-        }
-      } else {
-        setSubmitError("提交訂單時發生錯誤，請稍後再試。");
-      }
+      setSubmitError("提交訂單時發生錯誤，請稍後再試。");
 
       // 追蹤訂單失敗事件
       trackOrderEvent("order_failed", {

@@ -315,7 +315,7 @@ export function OrderDetailsStep({
             </div>
             <input
               ref={fileInputRef}
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/avif"
               aria-label="上傳圖片"
               className="hidden"
               type="file"

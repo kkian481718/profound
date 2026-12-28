@@ -9,154 +9,96 @@ export interface OrderLimitCheck {
   storeCount?: number;
 }
 
-export async function checkOrderLimits(storeId: string): Promise<OrderLimitCheck> {
+type DailyCounts = {
+  global_limit: number | null;
+  global_count: number;
+  store_limit: number | null;
+  store_count: number | null;
+};
+
+async function getDailyCounts(storeId?: string): Promise<DailyCounts | null> {
   try {
     const supabase = createClient();
-    const today = new Date();
-    const startOfDay = new Date(today.setHours(0, 0, 0, 0)).toISOString();
-    const endOfDay = new Date(today.setHours(23, 59, 59, 999)).toISOString();
+    const { data, error } = await supabase.rpc("get_daily_order_counts", {
+      p_store_id: storeId ?? null,
+    });
 
-    // 獲取全域最大訂單數設定
-    const { data: globalSetting } = await supabase
-      .from("global_settings")
-      .select("setting_value")
-      .eq("setting_key", "max_daily_orders")
-      .single();
+    if (error || !data) return null;
 
-    const globalLimit = globalSetting?.setting_value ? Number(globalSetting.setting_value) : null;
-
-    // 獲取店家設定
-    const { data: store } = await supabase
-      .from("stores")
-      .select("max_daily_orders")
-      .eq("id", storeId)
-      .single();
-
-    const storeLimit = store?.max_daily_orders;
-
-    // 檢查全域訂單數
-    if (globalLimit !== null) {
-      const { count: globalCount } = await supabase
-        .from("orders")
-        .select("*", { count: "exact", head: true })
-        .gte("order_time", startOfDay)
-        .lte("order_time", endOfDay);
-
-      if (globalCount !== null && globalCount >= globalLimit) {
-        return {
-          canOrder: false,
-          reason: `今日訂單數已達全站上限（${globalCount}/${globalLimit}），請明日再試`,
-          globalLimit,
-          globalCount,
-        };
-      }
-    }
-
-    // 檢查店家訂單數
-    if (storeLimit !== null) {
-      const { count: storeCount } = await supabase
-        .from("orders")
-        .select("*", { count: "exact", head: true })
-        .eq("store_id", storeId)
-        .gte("order_time", startOfDay)
-        .lte("order_time", endOfDay);
-
-      if (storeCount !== null && storeCount >= storeLimit) {
-        return {
-          canOrder: false,
-          reason: `此店家今日訂單數已達上限（${storeCount}/${storeLimit}），請明日再試`,
-          storeLimit,
-          storeCount,
-        };
-      }
-    }
-
-    return { canOrder: true };
+    return data as DailyCounts;
   } catch {
-    // 如果檢查失敗，允許下單但記錄錯誤
+    return null;
+  }
+}
+
+// 前端預檢用：實際限額由 /api/orders 在伺服器端強制執行
+export async function checkOrderLimits(storeId: string): Promise<OrderLimitCheck> {
+  const counts = await getDailyCounts(storeId);
+
+  if (!counts) {
+    // 計數取得失敗時允許繼續（伺服器端會再擋）
     return { canOrder: true };
   }
+
+  if (counts.global_limit !== null && counts.global_count >= counts.global_limit) {
+    return {
+      canOrder: false,
+      reason: `今日訂單數已達全站上限（${counts.global_count}/${counts.global_limit}），請明日再試`,
+      globalLimit: counts.global_limit,
+      globalCount: counts.global_count,
+    };
+  }
+
+  if (
+    counts.store_limit !== null &&
+    counts.store_count !== null &&
+    counts.store_count >= counts.store_limit
+  ) {
+    return {
+      canOrder: false,
+      reason: `此店家今日訂單數已達上限（${counts.store_count}/${counts.store_limit}），請明日再試`,
+      storeLimit: counts.store_limit,
+      storeCount: counts.store_count,
+    };
+  }
+
+  return {
+    canOrder: true,
+    globalLimit: counts.global_limit ?? undefined,
+    globalCount: counts.global_count,
+    storeLimit: counts.store_limit ?? undefined,
+    storeCount: counts.store_count ?? undefined,
+  };
 }
 
 export async function checkGlobalOrderLimit(): Promise<OrderLimitCheck> {
-  try {
-    const supabase = createClient();
-    const today = new Date();
-    const startOfDay = new Date(today.setHours(0, 0, 0, 0)).toISOString();
-    const endOfDay = new Date(today.setHours(23, 59, 59, 999)).toISOString();
+  const counts = await getDailyCounts();
 
-    // 獲取全域最大訂單數設定
-    const { data: globalSetting } = await supabase
-      .from("global_settings")
-      .select("setting_value")
-      .eq("setting_key", "max_daily_orders")
-      .single();
-
-    const globalLimit = globalSetting?.setting_value ? Number(globalSetting.setting_value) : null;
-
-    // 如果沒有設定全域限制，則允許下單
-    if (globalLimit === null) {
-      return { canOrder: true };
-    }
-
-    // 檢查全域訂單數
-    const { count: globalCount } = await supabase
-      .from("orders")
-      .select("*", { count: "exact", head: true })
-      .gte("order_time", startOfDay)
-      .lte("order_time", endOfDay);
-
-    if (globalCount !== null && globalCount >= globalLimit) {
-      return {
-        canOrder: false,
-        reason: `今日訂單數已達全站上限（${globalCount}/${globalLimit}），請明日再試`,
-        globalLimit,
-        globalCount,
-      };
-    }
-
-    return { canOrder: true, globalLimit, globalCount: globalCount || 0 };
-  } catch {
-    // 如果檢查失敗，允許下單但記錄錯誤
+  if (!counts) {
     return { canOrder: true };
   }
+
+  if (counts.global_limit !== null && counts.global_count >= counts.global_limit) {
+    return {
+      canOrder: false,
+      reason: `今日訂單數已達全站上限（${counts.global_count}/${counts.global_limit}），請明日再試`,
+      globalLimit: counts.global_limit,
+      globalCount: counts.global_count,
+    };
+  }
+
+  return {
+    canOrder: true,
+    globalLimit: counts.global_limit ?? undefined,
+    globalCount: counts.global_count,
+  };
 }
 
 export async function getOrderCounts(storeId?: string) {
-  try {
-    const supabase = createClient();
-    const today = new Date();
-    const startOfDay = new Date(today.setHours(0, 0, 0, 0)).toISOString();
-    const endOfDay = new Date(today.setHours(23, 59, 59, 999)).toISOString();
+  const counts = await getDailyCounts(storeId);
 
-    // 獲取全域訂單數
-    const { count: globalCount } = await supabase
-      .from("orders")
-      .select("*", { count: "exact", head: true })
-      .gte("order_time", startOfDay)
-      .lte("order_time", endOfDay);
-
-    let storeCount = null;
-
-    if (storeId) {
-      const result = await supabase
-        .from("orders")
-        .select("*", { count: "exact", head: true })
-        .eq("store_id", storeId)
-        .gte("order_time", startOfDay)
-        .lte("order_time", endOfDay);
-
-      storeCount = result.count;
-    }
-
-    return {
-      globalCount: globalCount || 0,
-      storeCount: storeCount || 0,
-    };
-  } catch {
-    return {
-      globalCount: 0,
-      storeCount: 0,
-    };
-  }
+  return {
+    globalCount: counts?.global_count ?? 0,
+    storeCount: counts?.store_count ?? 0,
+  };
 }

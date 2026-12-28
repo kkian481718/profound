@@ -15,6 +15,24 @@ export interface StoreOrderInfo {
   storeLimit: number | null;
 }
 
+type DailyCounts = {
+  global_limit: number | null;
+  global_count: number;
+  store_limit: number | null;
+  store_count: number | null;
+};
+
+async function fetchDailyCounts(storeId?: string): Promise<DailyCounts | null> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("get_daily_order_counts", {
+    p_store_id: storeId ?? null,
+  });
+
+  if (error || !data) return null;
+
+  return data as DailyCounts;
+}
+
 export function useOrderLimits() {
   const [globalLimitInfo, setGlobalLimitInfo] = useState<OrderLimitInfo | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -22,30 +40,11 @@ export function useOrderLimits() {
   const fetchGlobalLimitInfo = useCallback(async () => {
     try {
       setIsLoading(true);
-      const supabase = createClient();
-      const today = new Date();
-      const startOfDay = new Date(today.setHours(0, 0, 0, 0)).toISOString();
-      const endOfDay = new Date(today.setHours(23, 59, 59, 999)).toISOString();
-
-      // 獲取全域最大訂單數設定
-      const { data: globalSetting } = await supabase
-        .from("global_settings")
-        .select("setting_value")
-        .eq("setting_key", "max_daily_orders")
-        .single();
-
-      const globalLimit = globalSetting?.setting_value ? Number(globalSetting.setting_value) : null;
-
-      // 獲取今日全域訂單數
-      const { count: globalCount } = await supabase
-        .from("orders")
-        .select("*", { count: "exact", head: true })
-        .gte("order_time", startOfDay)
-        .lte("order_time", endOfDay);
+      const counts = await fetchDailyCounts();
 
       setGlobalLimitInfo({
-        globalLimit,
-        globalCount: globalCount || 0,
+        globalLimit: counts?.global_limit ?? null,
+        globalCount: counts?.global_count ?? 0,
       });
     } catch {
       setGlobalLimitInfo({
@@ -60,32 +59,14 @@ export function useOrderLimits() {
   const fetchStoreOrderInfo = useCallback(
     async (storeId: string): Promise<StoreOrderInfo | null> => {
       try {
-        const supabase = createClient();
-        const today = new Date();
-        const startOfDay = new Date(today.setHours(0, 0, 0, 0)).toISOString();
-        const endOfDay = new Date(today.setHours(23, 59, 59, 999)).toISOString();
+        const counts = await fetchDailyCounts(storeId);
 
-        // 獲取店家設定
-        const { data: store } = await supabase
-          .from("stores")
-          .select("max_daily_orders")
-          .eq("id", storeId)
-          .single();
-
-        const storeLimit = store?.max_daily_orders;
-
-        // 獲取店家今日訂單數
-        const { count: storeCount } = await supabase
-          .from("orders")
-          .select("*", { count: "exact", head: true })
-          .eq("store_id", storeId)
-          .gte("order_time", startOfDay)
-          .lte("order_time", endOfDay);
+        if (!counts) return null;
 
         return {
           storeId,
-          storeCount: storeCount || 0,
-          storeLimit,
+          storeCount: counts.store_count ?? 0,
+          storeLimit: counts.store_limit,
         };
       } catch {
         return null;
